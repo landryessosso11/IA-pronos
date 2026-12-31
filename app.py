@@ -1448,6 +1448,16 @@ with st.expander("🔌 État des API configurées"):
     st.write("GPT-4o :", HOST_GPT4O)
     st.write("Claude :", HOST_CLAUDE)
 
+# --- Initialisation des champs cotes dans session_state ---
+for _k in ["odds_1", "odds_X", "odds_2", "odds_over", "odds_under"]:
+    if _k not in st.session_state:
+        st.session_state[_k] = 0.0
+
+if "odds_fetched_info" not in st.session_state:
+    st.session_state["odds_fetched_info"] = None
+if "odds_fetched_error" not in st.session_state:
+    st.session_state["odds_fetched_error"] = None
+
 st.markdown("### 1. Équipes")
 col1, col2 = st.columns(2)
 with col1:
@@ -1475,14 +1485,41 @@ with col4:
 enable_auto_odds_input = st.checkbox("Récupérer automatiquement les cotes bookmakers", value=True)
 enable_detailed_stats_input = st.checkbox("Récupérer les stats détaillées Sofascore (consomme du quota)", value=False)
 
-with st.expander("🎲 Cotes bookmakers manuelles (optionnel — prioritaire)"):
+# --- Bouton qui récupère les cotes AVANT l'affichage des champs ---
+if st.button("🔎 Récupérer automatiquement les cotes bookmakers"):
+    if not team_a_input.strip() or not team_b_input.strip():
+        st.warning("Saisissez d'abord les noms des deux équipes.")
+    elif team_a_input.strip().lower() == team_b_input.strip().lower():
+        st.warning("Les deux équipes doivent être différentes.")
+    else:
+        with st.spinner("Recherche des cotes auprès des bookmakers..."):
+            auto_odds, auto_err = fetch_auto_odds(team_a_input.strip(), team_b_input.strip())
+        if auto_odds and _odds_complete(auto_odds):
+            st.session_state["odds_1"] = round(auto_odds["home"], 2)
+            st.session_state["odds_X"] = round(auto_odds["draw"], 2)
+            st.session_state["odds_2"] = round(auto_odds["away"], 2)
+            st.session_state["odds_over"] = round(auto_odds["over25"], 2) if auto_odds.get("over25") else 0.0
+            st.session_state["odds_under"] = round(auto_odds["under25"], 2) if auto_odds.get("under25") else 0.0
+            st.session_state["odds_fetched_info"] = auto_odds.get("source", "API bookmaker")
+            st.session_state["odds_fetched_error"] = None
+            st.rerun()
+        else:
+            st.session_state["odds_fetched_info"] = None
+            st.session_state["odds_fetched_error"] = auto_err
+
+if st.session_state["odds_fetched_info"]:
+    st.success(f"Cotes chargées automatiquement depuis : {st.session_state['odds_fetched_info']}")
+if st.session_state["odds_fetched_error"]:
+    st.warning(f"Cotes automatiques indisponibles : {st.session_state['odds_fetched_error']}")
+
+with st.expander("🎲 Cotes bookmakers (remplies automatiquement ou manuellement)", expanded=True):
     c1, c2, c3 = st.columns(3)
-    odds_1_in = c1.number_input("1 (Victoire A)", min_value=0.0, value=0.0, step=0.01)
-    odds_X_in = c2.number_input("X (Nul)", min_value=0.0, value=0.0, step=0.01)
-    odds_2_in = c3.number_input("2 (Victoire B)", min_value=0.0, value=0.0, step=0.01)
+    c1.number_input("1 (Victoire A)", min_value=0.0, step=0.01, key="odds_1")
+    c2.number_input("X (Nul)", min_value=0.0, step=0.01, key="odds_X")
+    c3.number_input("2 (Victoire B)", min_value=0.0, step=0.01, key="odds_2")
     c4, c5 = st.columns(2)
-    odds_over_in = c4.number_input("Over 2.5", min_value=0.0, value=0.0, step=0.01)
-    odds_under_in = c5.number_input("Under 2.5", min_value=0.0, value=0.0, step=0.01)
+    c4.number_input("Over 2.5", min_value=0.0, step=0.01, key="odds_over")
+    c5.number_input("Under 2.5", min_value=0.0, step=0.01, key="odds_under")
 
 if st.button("Prédire le score"):
     if not team_a_input.strip() or not team_b_input.strip():
@@ -1498,11 +1535,11 @@ if st.button("Prédire le score"):
                 enable_api_input,
                 enable_auto_odds_input,
                 enable_detailed_stats_input,
-                odds_1_in,
-                odds_X_in,
-                odds_2_in,
-                odds_over_in,
-                odds_under_in,
+                st.session_state["odds_1"],
+                st.session_state["odds_X"],
+                st.session_state["odds_2"],
+                st.session_state["odds_over"],
+                st.session_state["odds_under"],
             )
             st.session_state["last_result"] = result
 
