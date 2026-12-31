@@ -568,9 +568,31 @@ def simulate_team_year(team_name):
     return out
 
 # ============================================================
-# FEATURES
+# FEATURES ADAPTATIVES
 # ============================================================
-def estimate_strength(team_matches, team_name):
+def estimate_sample_baseline(matches):
+    goals_per_team = []
+    for m in matches:
+        hs = m.get("home_score")
+        as_ = m.get("away_score")
+        if hs is None or as_ is None:
+            continue
+        goals_per_team.append(hs)
+        goals_per_team.append(as_)
+
+    if len(goals_per_team) < 6:
+        return GLOBAL_AVG, 0.0
+
+    s = sorted(goals_per_team)
+    cut = max(1, int(len(s) * 0.05))
+    trimmed = s[cut:-cut] if len(s) > 2 * cut else s
+    avg = sum(trimmed) / len(trimmed)
+    var = sum((x - avg) ** 2 for x in trimmed) / len(trimmed)
+    std = math.sqrt(var)
+    avg = max(0.7, min(2.8, avg))
+    return avg, std
+
+def estimate_strength(team_matches, team_name, baseline_avg=None):
     gf, ga = [], []
     for m in team_matches:
         if m["home_name"] == team_name:
@@ -579,11 +601,18 @@ def estimate_strength(team_matches, team_name):
         elif m["away_name"] == team_name:
             gf.append(m["away_score"])
             ga.append(m["home_score"])
+
+    base = baseline_avg if baseline_avg else GLOBAL_AVG
+
     if not gf:
         h = hash_team(team_name)
         return 0.9 + (h % 30) / 100.0, 0.9 + ((h // 30) % 30) / 100.0
-    att = max(0.65, min(1.45, trimmed_mean(gf) / GLOBAL_AVG))
-    dff = max(0.65, min(1.45, trimmed_mean(ga) / GLOBAL_AVG))
+
+    avg_gf = trimmed_mean(gf)
+    avg_ga = trimmed_mean(ga)
+
+    att = max(0.35, min(2.40, avg_gf / base))
+    dff = max(0.35, min(2.40, avg_ga / base))
     return att, dff
 
 def compute_momentum(team_matches, team_name, decay=0.85):
@@ -657,7 +686,7 @@ def aggregate_stats_from_matches(matches, team_name):
     return {k: sum(s.get(k, 0) for s in stats_list) / n for k in keys}
 
 # ============================================================
-# COTES BOOKMAKERS : PARSING ET CALIBRATION
+# COTES BOOKMAKERS
 # ============================================================
 def _new_odds():
     return {"home": None, "draw": None, "away": None, "over25": None, "under25": None}
@@ -728,8 +757,6 @@ def _scan_odds_json(obj, team_a, team_b, odds, depth=0):
                     name = _outcome_name(o)
                     price = _price_from_outcome(o)
                     _assign_outcome(name, price, odds, team_a, team_b)
-                elif isinstance(o, str):
-                    pass
         for v in obj.values():
             _scan_odds_json(v, team_a, team_b, odds, depth + 1)
     elif isinstance(obj, list):
@@ -759,7 +786,7 @@ def calibrate_from_odds(oh, od, oa, over=None, under=None):
         p_over = po / (po + pu)
 
     best = None
-    vals = [0.4 + 0.1 * i for i in range(19)]
+    vals = [0.3 + 0.1 * i for i in range(30)]
     for la in vals:
         for lb in vals:
             a_win = draw = b_win = 0.0
@@ -803,6 +830,7 @@ def _find_event_by_teams(events_json, team_a, team_b):
 
 def _collect_market_keys(obj):
     keys = []
+
     def rec(x):
         if isinstance(x, dict):
             for k, v in x.items():
@@ -818,6 +846,7 @@ def _collect_market_keys(obj):
         elif isinstance(x, list):
             for i in x:
                 rec(i)
+
     rec(obj)
     return keys[:5]
 
@@ -997,7 +1026,7 @@ def fetch_odds_betminer(team_a, team_b):
                 _scan_odds_json(data, team_a, team_b, odds)
                 break
 
-if _odds_complete(odds):
+    if _odds_complete(odds):
         return _odds_result_dict(odds, "BetMiner"), None
     return None, "Cotes 1X2 incomplètes sur BetMiner"
 
@@ -1025,7 +1054,7 @@ def fetch_auto_odds(team_a, team_b):
 # ============================================================
 # MODÈLES DE PRÉDICTION
 # ============================================================
-def matrix_from_pmf(pmf_a, pmf_b, max_goals=6, tau_func=None):
+def matrix_from_pmf(pmf_a, pmf_b, max_goals=8, tau_func=None):
     mat = []
     for i in range(max_goals + 1):
         row = []
@@ -1051,24 +1080,30 @@ def model_negative_binomial(la, lb):
         lambda k: nb_pmf(k, lb, r=8.0),
     )
 
-def model_time_weighted(team_a_matches, team_b_matches, name_a, name_b, decay=0.85):
+def model_time_weighted(team_a_matches, team_b_matches, name_a, name_b,
+                        baseline_avg=None, decay=0.85):
+    base = baseline_avg if baseline_avg else GLOBAL_AVG
+
     def weighted_lambda(ms, name):
         ms = [m for m in ms if m["home_name"] == name or m["away_name"] == name]
         ms.sort(key=lambda x: x["date"], reverse=True)
         if not ms:
-            return GLOBAL_AVG
+            return base
         num = den = 0.0
         for i, m in enumerate(ms[:10]):
             g = m["home_score"] if m["home_name"] == name else m["away_score"]
             w = decay ** i
             num += g * w
             den += w
-        return max(0.4, min(2.2, num / den if den else GLOBAL_AVG))
+        val = num / den if den else base
+        return max(base * 0.3, min(base * 2.2, val))
+
     la = weighted_lambda(team_a_matches, name_a)
     lb = weighted_lambda(team_b_matches, name_b)
-    return matrix_from_pmf(lambda k: poisson_pmf(k, la), lambda k: poisson_pmf(k, lb)), la, lb
+    return matrix_from_pmf(lambda k: poisson_pmf(k, la),
+                           lambda k: poisson_pmf(k, lb)), la, lb
 
-def model_monte_carlo(la, lb, n=10000, max_goals=6):
+def model_monte_carlo(la, lb, n=10000, max_goals=8):
     mat = [[0] * (max_goals + 1) for _ in range(max_goals + 1)]
     for _ in range(n):
         i = min(max_goals, poisson_random(la))
@@ -1080,13 +1115,21 @@ def model_monte_carlo(la, lb, n=10000, max_goals=6):
 def model_ensemble(matrices, repeated_scores=None):
     n = len(matrices)
     max_g = len(matrices[0]) - 1
-    mat = [[sum(m[i][j] for m in matrices) / n for j in range(max_g + 1)] for i in range(max_g + 1)]
+    if n == 4:
+        weights = [0.40, 0.20, 0.20, 0.20]
+    else:
+        weights = [1.0 / n] * n
+    mat = [[0.0] * (max_g + 1) for _ in range(max_g + 1)]
+    for w, m in zip(weights, matrices):
+        for i in range(max_g + 1):
+            for j in range(max_g + 1):
+                mat[i][j] += w * m[i][j]
     if repeated_scores:
         total_rep = sum(c for _, c in repeated_scores)
         if total_rep > 0:
             for (i, j), c in repeated_scores:
                 if i <= max_g and j <= max_g:
-                    mat[i][j] = 0.9 * mat[i][j] + 0.1 * (c / total_rep)
+                    mat[i][j] = 0.95 * mat[i][j] + 0.05 * (c / total_rep)
     tot = sum(sum(r) for r in mat)
     return [[p / tot for p in r] for r in mat] if tot > 0 else mat
 
@@ -1260,8 +1303,20 @@ def run_prediction(
         matches_b = simulate_team_year(team_b)
         name_b = team_b
 
-    att_a, def_a = estimate_strength(matches_a, name_a)
-    att_b, def_b = estimate_strength(matches_b, name_b)
+    real_dataset = []
+    if real_a:
+        real_dataset.extend(matches_a)
+    if real_b:
+        real_dataset.extend(matches_b)
+    if not real_dataset:
+        real_dataset = matches_a + matches_b
+
+    sample_avg, sample_std = estimate_sample_baseline(real_dataset)
+    base_avg = sample_avg
+
+    att_a, def_a = estimate_strength(matches_a, name_a, baseline_avg=base_avg)
+    att_b, def_b = estimate_strength(matches_b, name_b, baseline_avg=base_avg)
+
     mom_a = compute_momentum(matches_a, name_a)
     mom_b = compute_momentum(matches_b, name_b)
 
@@ -1305,11 +1360,17 @@ def run_prediction(
         lam_a, lam_b = odds_cal
         source_lambda = f"Côtes ({odds_source_label})"
     else:
-        lam_a = GLOBAL_AVG * att_a * def_b * 1.08 * mom_a * sq_a
-        lam_b = GLOBAL_AVG * att_b * def_a * mom_b * sq_b
-        lam_a = max(0.4, min(2.2, lam_a))
-        lam_b = max(0.4, min(2.2, lam_b))
-        source_lambda = "Modèle statistique (1 an + momentum + effectifs)"
+        lam_a = base_avg * att_a * def_b * 1.05 * mom_a * sq_a
+        lam_b = base_avg * att_b * def_a * mom_b * sq_b
+
+        low_cap = max(0.25, base_avg * 0.25)
+        high_cap = max(3.5, min(6.0, base_avg * 2.6 + sample_std * 0.6))
+        lam_a = max(low_cap, min(high_cap, lam_a))
+        lam_b = max(low_cap, min(high_cap, lam_b))
+        source_lambda = (
+            f"Modèle adaptatif (moyenne apprise={base_avg:.2f} buts/équipe, "
+            f"écart-type={sample_std:.2f})"
+        )
 
     wf = {"clear": 1.0, "rain": 0.93, "windy": 0.95, "cold": 0.97, "hot": 0.96}.get(weather, 1.0)
     lam_a *= wf
@@ -1317,7 +1378,9 @@ def run_prediction(
 
     m_dc = model_dixon_coles(lam_a, lam_b)
     m_nb = model_negative_binomial(lam_a, lam_b)
-    m_tw, _, _ = model_time_weighted(matches_a, matches_b, name_a, name_b)
+    m_tw, _, _ = model_time_weighted(
+        matches_a, matches_b, name_a, name_b, baseline_avg=base_avg
+    )
     m_mc = model_monte_carlo(lam_a, lam_b)
     m_ens = model_ensemble([m_dc, m_nb, m_tw, m_mc], repeated_a)
 
@@ -1341,6 +1404,10 @@ def run_prediction(
     st.write(f"- Impact météo ({weather}) : **{wf:.3f}**")
     st.write(f"- Espérance de buts (λ) : **{team_a} {lam_a:.2f}** | **{team_b} {lam_b:.2f}**")
     st.write(f"- Source des λ : **{source_lambda}**")
+    st.write(
+        f"- Profil de l'échantillon analysé : **{base_avg:.2f} buts par équipe/match** "
+        f"(écart-type {sample_std:.2f})"
+    )
     if odds_source_label != "Aucune cote":
         st.write(f"- Cotes utilisées : 1={use_1:.2f}, X={use_X:.2f}, 2={use_2:.2f}")
 
@@ -1379,7 +1446,7 @@ def run_prediction(
         for i in range(len(matrix)):
             for j in range(len(matrix[i])):
                 p = matrix[i][j] * 100
-                if p > 0.3:
+                if p > 0.08:
                     scores.append(((i, j), p))
         scores.sort(key=lambda x: x[1], reverse=True)
         with st.expander(mname, expanded=(mname == "Ensemble bayésien")):
@@ -1393,7 +1460,7 @@ def run_prediction(
     for i in range(len(m_ens)):
         for j in range(len(m_ens[i])):
             p = m_ens[i][j] * 100
-            if p > 0.3:
+            if p > 0.08:
                 scores_ens.append(((i, j), p))
     scores_ens.sort(key=lambda x: x[1], reverse=True)
 
@@ -1404,6 +1471,23 @@ def run_prediction(
     a_win = sum(m_ens[i][j] for i in range(len(m_ens)) for j in range(len(m_ens)) if i > j) * 100
     draw = sum(m_ens[i][i] for i in range(len(m_ens))) * 100
     b_win = 100 - a_win - draw
+
+    over25_prob = sum(
+        m_ens[i][j] * 100
+        for i in range(len(m_ens))
+        for j in range(len(m_ens))
+        if i + j > 2
+    )
+    btts_prob = sum(
+        m_ens[i][j] * 100
+        for i in range(1, len(m_ens))
+        for j in range(1, len(m_ens))
+    )
+
+    st.subheader("📊 Totaux et Both Teams To Score")
+    st.write(f"- Total de buts attendus : **{lam_a + lam_b:.2f}**")
+    st.write(f"- Probabilité Over 2.5 : **{over25_prob:.2f}%**")
+    st.write(f"- Probabilité que les deux équipes marquent : **{btts_prob:.2f}%**")
 
     st.subheader("📈 Probabilités 1X2 (Ensemble)")
     st.write(f"- Victoire {team_a} : **{a_win:.2f}%**")
@@ -1448,7 +1532,6 @@ with st.expander("🔌 État des API configurées"):
     st.write("GPT-4o :", HOST_GPT4O)
     st.write("Claude :", HOST_CLAUDE)
 
-# --- Initialisation des champs cotes dans session_state ---
 for _k in ["odds_1", "odds_X", "odds_2", "odds_over", "odds_under"]:
     if _k not in st.session_state:
         st.session_state[_k] = 0.0
@@ -1485,7 +1568,6 @@ with col4:
 enable_auto_odds_input = st.checkbox("Récupérer automatiquement les cotes bookmakers", value=True)
 enable_detailed_stats_input = st.checkbox("Récupérer les stats détaillées Sofascore (consomme du quota)", value=False)
 
-# --- Bouton qui récupère les cotes AVANT l'affichage des champs ---
 if st.button("🔎 Récupérer automatiquement les cotes bookmakers"):
     if not team_a_input.strip() or not team_b_input.strip():
         st.warning("Saisissez d'abord les noms des deux équipes.")
