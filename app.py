@@ -965,10 +965,8 @@ def sportsbook_market_outcomes(market_key):
 def fetch_odds_sportsbook(team_a, team_b):
     if not RAPIDAPI_KEY:
         return None, "Clé RapidAPI manquante"
-
     events, err = sportsbook_events()
     ev = _find_event_by_teams(events, team_a, team_b) if events else None
-
     if not ev:
         comps, err2 = sportsbook_competitions()
         comp_list = _as_list(comps, ["competitions", "results", "data", "items"])
@@ -982,21 +980,16 @@ def fetch_odds_sportsbook(team_a, team_b):
             ev = _find_event_by_teams(evs, team_a, team_b) if evs else None
             if ev:
                 break
-
     if not ev:
         return None, "Match introuvable sur Sportsbook API"
-
     event_key = ev.get("eventKey") or ev.get("key") or ev.get("id")
     if not event_key:
         return None, "eventKey Sportsbook introuvable"
-
     odds = _new_odds()
     _scan_odds_json(ev, team_a, team_b, odds)
-
     detail, _ = sportsbook_event(event_key)
     if detail:
         _scan_odds_json(detail, team_a, team_b, odds)
-
     markets, _ = sportsbook_event_markets(event_key)
     if markets:
         _scan_odds_json(markets, team_a, team_b, odds)
@@ -1004,7 +997,6 @@ def fetch_odds_sportsbook(team_a, team_b):
             data, _ = sportsbook_market_outcomes(mk)
             if data:
                 _scan_odds_json(data, team_a, team_b, odds)
-
     if _odds_complete(odds):
         return _odds_result_dict(odds, "Sportsbook API"), None
     return None, "Cotes 1X2 incomplètes sur Sportsbook API"
@@ -1015,7 +1007,6 @@ def fetch_odds_sportsbook(team_a, team_b):
 def fetch_odds_1xbet(team_a, team_b):
     if not RAPIDAPI_KEY:
         return None, "Clé RapidAPI manquante"
-
     ev = None
     for endpoint, params in [
         ("/sports/1/matches", {"mode": "line", "lng": "en"}),
@@ -1025,7 +1016,6 @@ def fetch_odds_1xbet(team_a, team_b):
         ev = _find_event_by_teams(data, team_a, team_b) if data else None
         if ev:
             break
-
     if not ev:
         leagues_data, _ = rapidapi_get(HOST_1XBET, "/sports/1/leagues", {"mode": "line"})
         leagues = _as_list(leagues_data, ["leagues", "results", "data", "items"])
@@ -1042,13 +1032,10 @@ def fetch_odds_1xbet(team_a, team_b):
                     break
             if ev:
                 break
-
     if not ev:
         return None, "Match introuvable sur 1xBet API"
-
     odds = _new_odds()
     _scan_odds_json(ev, team_a, team_b, odds)
-
     mid = ev.get("id") or ev.get("matchId") or ev.get("key")
     if mid:
         for endpoint in (f"/matches/{mid}/markets", f"/match/{mid}/markets"):
@@ -1056,8 +1043,7 @@ def fetch_odds_1xbet(team_a, team_b):
             if mdata:
                 _scan_odds_json(mdata, team_a, team_b, odds)
                 break
-
-if _odds_complete(odds):
+    if _odds_complete(odds):
         return _odds_result_dict(odds, "1xBet API"), None
     return None, "Cotes 1X2 incomplètes sur 1xBet API"
 
@@ -1067,7 +1053,6 @@ if _odds_complete(odds):
 def fetch_odds_betminer(team_a, team_b):
     if not RAPIDAPI_KEY:
         return None, "Clé RapidAPI manquante"
-
     date_str = datetime.now().strftime("%Y-%m-%d")
     ev = None
     for d in (date_str, (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")):
@@ -1075,13 +1060,10 @@ def fetch_odds_betminer(team_a, team_b):
         ev = _find_event_by_teams(data, team_a, team_b) if data else None
         if ev:
             break
-
     if not ev:
         return None, "Match introuvable sur BetMiner"
-
     odds = _new_odds()
     _scan_odds_json(ev, team_a, team_b, odds)
-
     eid = ev.get("id") or ev.get("eventId") or ev.get("event_id")
     if eid:
         for endpoint in (
@@ -1092,7 +1074,6 @@ def fetch_odds_betminer(team_a, team_b):
             if data:
                 _scan_odds_json(data, team_a, team_b, odds)
                 break
-
     if _odds_complete(odds):
         return _odds_result_dict(odds, "BetMiner"), None
     return None, "Cotes 1X2 incomplètes sur BetMiner"
