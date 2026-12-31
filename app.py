@@ -328,8 +328,15 @@ def sofa_search_team(name):
             if isinstance(results, list):
                 for item in results:
                     ent = item.get("entity") if isinstance(item, dict) and "entity" in item else item
-                    if isinstance(ent, dict) and ent.get("id"):
-                        return ent["id"], ent.get("name", query), None
+                    if not isinstance(ent, dict) or not ent.get("id"):
+                        continue
+                    sport = ent.get("sport") or {}
+                    if isinstance(sport, dict):
+                        sid = sport.get("id")
+                        slug = str(sport.get("slug") or sport.get("name") or "").lower()
+                        if sid is not None and sid != 1 and "football" not in slug and "soccer" not in slug:
+                            continue
+                    return ent["id"], ent.get("name", query), None
     return None, q, "Équipe non trouvée sur Sofascore"
 
 def _stat_key(name):
@@ -435,17 +442,26 @@ def team_matches_sofascore(team_id, with_stats=False, max_stats=3):
         seen = set()
 
         for ev in events:
-            m = _event_to_match(ev, "Sofascore/RapidAPI")
-            if not m:
+    # Filtrer les événements qui ne sont pas du football
+    if isinstance(ev, dict):
+        sport = (
+            ev.get("sport")
+            or (ev.get("tournament", {}) or {}).get("category", {}).get("sport")
+            or {}
+        )
+        if isinstance(sport, dict):
+            sid = sport.get("id")
+            slug = str(sport.get("slug") or sport.get("name") or "").lower()
+            if sid is not None and sid != 1 and "football" not in slug and "soccer" not in slug:
                 continue
-            if m["date"] < cutoff:
-                continue
-            eid = m.get("event_id")
-            if eid and eid in seen:
-                continue
-            if eid:
-                seen.add(eid)
-            matches.append(m)
+
+    m = _event_to_match(ev, "Sofascore/RapidAPI")
+    if not m:
+        continue
+
+    # Refuser les scores absurdes (basket, cricket, etc.)
+    if m["home_score"] > 12 or m["away_score"] > 12:
+        continue
 
         if matches:
             if with_stats:
@@ -577,8 +593,28 @@ def estimate_sample_baseline(matches):
         as_ = m.get("away_score")
         if hs is None or as_ is None:
             continue
+        # ignorer les matchs non football
+        if hs < 0 or as_ < 0 or hs > 12 or as_ > 12:
+            continue
         goals_per_team.append(hs)
         goals_per_team.append(as_)
+
+    if len(goals_per_team) < 6:
+        return GLOBAL_AVG, 0.0
+
+    s = sorted(goals_per_team)
+    cut = max(1, int(len(s) * 0.05))
+    trimmed = s[cut:-cut] if len(s) > 2 * cut else s
+    avg = sum(trimmed) / len(trimmed)
+
+    # garde-fou : si la moyenne dépasse une moyenne football réaliste
+    if avg > 3.0:
+        return GLOBAL_AVG, 0.0
+
+    var = sum((x - avg) ** 2 for x in trimmed) / len(trimmed)
+    std = math.sqrt(var)
+    avg = max(0.7, min(2.8, avg))
+    return avg, std
 
     if len(goals_per_team) < 6:
         return GLOBAL_AVG, 0.0
