@@ -1442,3 +1442,266 @@ def run_prediction(
     wf = {"clear": 1.0, "rain": 0.93, "windy": 0.95, "cold": 0.97, "hot": 0.96}.get(weather, 1.0)
     lam_a *= wf
     lam_b *= wf
+
+m_dc = model_dixon_coles(lam_a, lam_b)
+    m_nb = model_negative_binomial(lam_a, lam_b)
+    m_tw, _, _ = model_time_weighted(
+        matches_a, matches_b, name_a, name_b, baseline_avg=base_avg
+    )
+    m_mc = model_monte_carlo(lam_a, lam_b)
+    m_ens = model_ensemble([m_dc, m_nb, m_tw, m_mc], repeated_a)
+
+    models = {
+        "Dixon-Coles": m_dc,
+        "Negative Binomial": m_nb,
+        "Poisson pondéré (1 an)": m_tw,
+        "Monte Carlo (10k)": m_mc,
+        "Ensemble bayésien": m_ens,
+    }
+
+    source_matchs = f"{team_a}: {data_a['source'] if real_a else 'Simulation'} | {team_b}: {data_b['source'] if real_b else 'Simulation'}"
+    st.success(f"Matchs analysés sur 1 an — {source_matchs} — Cotes : {odds_source_label}")
+
+    if auto_error and not manual_odds:
+        st.info(f"Cotes automatiques indisponibles : {auto_error}")
+
+    st.subheader(f"📊 {team_a} vs {team_b}")
+    st.write(f"- Momentum : {team_a} **{mom_a:.3f}** | {team_b} **{mom_b:.3f}**")
+    st.write(f"- Attaque/Défense : {team_a} **{att_a:.2f}/{def_a:.2f}** | {team_b} **{att_b:.2f}/{def_b:.2f}**")
+    st.write(f"- Impact météo ({weather}) : **{wf:.3f}**")
+    st.write(f"- Espérance de buts (λ) : **{team_a} {lam_a:.2f}** | **{team_b} {lam_b:.2f}**")
+    st.write(f"- Source des λ : **{source_lambda}**")
+    st.write(
+        f"- Profil de l'échantillon analysé : **{base_avg:.2f} buts par équipe/match** "
+        f"(écart-type {sample_std:.2f})"
+    )
+    if odds_source_label != "Aucune cote":
+        st.write(f"- Cotes utilisées : 1={use_1:.2f}, X={use_X:.2f}, 2={use_2:.2f}")
+
+    sa = aggregate_stats_from_matches(matches_a, name_a) or estimate_stats(matches_a, name_a)
+    sb = aggregate_stats_from_matches(matches_b, name_b) or estimate_stats(matches_b, name_b)
+
+    st.markdown("**Statistiques moyennes estimées (1 an)**")
+    st.table({
+        team_a: {k: round(v, 1) for k, v in sa.items()},
+        team_b: {k: round(v, 1) for k, v in sb.items()},
+    })
+
+    st.markdown("**Joueurs clés (si disponibles via API)**")
+    for label, top in [(team_a, top_a), (team_b, top_b)]:
+        st.write(f"*{label}* :")
+        if top:
+            for p in top:
+                st.write(f"  - {p['name']} ({p['position']})")
+        else:
+            st.write("  - Données joueurs non disponibles")
+
+    st.markdown("**Scores les plus répétitifs (1 an)**")
+    c1, c2 = st.columns(2)
+    with c1:
+        st.write(f"*{team_a}*")
+        for (i, j), c in repeated_a:
+            st.write(f"- {i}-{j} : {c} fois")
+    with c2:
+        st.write(f"*{team_b}*")
+        for (i, j), c in repeated_b:
+            st.write(f"- {i}-{j} : {c} fois")
+
+    st.subheader("🎯 Scores exacts par modèle")
+    for mname, matrix in models.items():
+        scores = []
+        for i in range(len(matrix)):
+            for j in range(len(matrix[i])):
+                p = matrix[i][j] * 100
+                if p > 0.08:
+                    scores.append(((i, j), p))
+        scores.sort(key=lambda x: x[1], reverse=True)
+        with st.expander(mname, expanded=(mname == "Ensemble bayésien")):
+            for (i, j), p in scores[:8]:
+                st.write(f"- **{i}-{j}** : {p:.2f}%")
+            if scores:
+                (bi, bj), bp = scores[0]
+                st.success(f"Top : {team_a} {bi}-{bj} {team_b} ({bp:.2f}%)")
+
+    scores_ens = []
+    for i in range(len(m_ens)):
+        for j in range(len(m_ens[i])):
+            p = m_ens[i][j] * 100
+            if p > 0.08:
+                scores_ens.append(((i, j), p))
+    scores_ens.sort(key=lambda x: x[1], reverse=True)
+
+    if scores_ens:
+        (bi, bj), bp = scores_ens[0]
+        st.success(f"⭐ Score le plus probable (consensus) : {team_a} {bi}-{bj} {team_b} ({bp:.2f}%)")
+
+    a_win = sum(m_ens[i][j] for i in range(len(m_ens)) for j in range(len(m_ens)) if i > j) * 100
+    draw = sum(m_ens[i][i] for i in range(len(m_ens))) * 100
+    b_win = 100 - a_win - draw
+
+    over25_prob = sum(
+        m_ens[i][j] * 100
+        for i in range(len(m_ens))
+        for j in range(len(m_ens))
+        if i + j > 2
+    )
+    btts_prob = sum(
+        m_ens[i][j] * 100
+        for i in range(1, len(m_ens))
+        for j in range(1, len(m_ens))
+    )
+
+    st.subheader("📊 Totaux et Both Teams To Score")
+    st.write(f"- Total de buts attendus : **{lam_a + lam_b:.2f}**")
+    st.write(f"- Probabilité Over 2.5 : **{over25_prob:.2f}%**")
+    st.write(f"- Probabilité que les deux équipes marquent : **{btts_prob:.2f}%**")
+
+    st.subheader("📈 Probabilités 1X2 (Ensemble)")
+    st.write(f"- Victoire {team_a} : **{a_win:.2f}%**")
+    st.write(f"- Match nul : **{draw:.2f}%**")
+    st.write(f"- Victoire {team_b} : **{b_win:.2f}%**")
+
+    summary = {
+        "team_a": team_a,
+        "team_b": team_b,
+        "top_scores": scores_ens[:12],
+        "outcomes": {"A": a_win, "N": draw, "B": b_win},
+        "lambdas": (lam_a, lam_b),
+        "momentum": (mom_a, mom_b),
+        "source_lambda": source_lambda,
+        "odds_source": odds_source_label,
+        "odds": {
+            "home": use_1 if use_1 > 1 else None,
+            "draw": use_X if use_X > 1 else None,
+            "away": use_2 if use_2 > 1 else None,
+            "over25": use_over,
+            "under25": use_under,
+        },
+        "n_matches": (len(matches_a), len(matches_b)),
+        "stats": (sa, sb),
+        "repeated": (repeated_a, repeated_b),
+    }
+    return summary
+
+# ============================================================
+# INTERFACE STREAMLIT
+# ============================================================
+st.title("⚽ Prédicteur de score exact")
+st.caption("1 an de matchs | API Sofascore/TheSportsDB/Bookmakers | 5 modèles | IA Gemini/GPT/Claude")
+
+with st.expander("🔌 État des API configurées"):
+    st.write("RapidAPI :", "✅ clé détectée" if RAPIDAPI_KEY else "❌ clé manquante dans Secrets")
+    st.write("Sofascore :", HOST_SOFA)
+    st.write("Sportsbook :", HOST_SPORTSBOOK)
+    st.write("1xBet :", HOST_1XBET)
+    st.write("BetMiner :", HOST_BETMINER)
+    st.write("Gemini :", HOST_GEMINI)
+    st.write("GPT-4o :", HOST_GPT4O)
+    st.write("Claude :", HOST_CLAUDE)
+
+for _k in ["odds_1", "odds_X", "odds_2", "odds_over", "odds_under"]:
+    if _k not in st.session_state:
+        st.session_state[_k] = 0.0
+
+if "odds_fetched_info" not in st.session_state:
+    st.session_state["odds_fetched_info"] = None
+if "odds_fetched_error" not in st.session_state:
+    st.session_state["odds_fetched_error"] = None
+
+st.markdown("### 1. Équipes")
+col1, col2 = st.columns(2)
+with col1:
+    team_a_input = st.text_input("Équipe A (domicile)", "Thaïlande")
+with col2:
+    team_b_input = st.text_input("Équipe B (extérieur)", "France")
+
+st.markdown("### 2. Paramètres")
+col3, col4 = st.columns(2)
+with col3:
+    weather_input = st.selectbox(
+        "Météo",
+        ["clear", "rain", "windy", "cold", "hot"],
+        format_func=lambda x: {
+            "clear": "Dégagé",
+            "rain": "Pluie",
+            "windy": "Venteux",
+            "cold": "Froid",
+            "hot": "Chaud",
+        }[x],
+    )
+with col4:
+    enable_api_input = st.checkbox("Utiliser les API réelles", value=True)
+
+enable_auto_odds_input = st.checkbox("Récupérer automatiquement les cotes bookmakers", value=True)
+enable_detailed_stats_input = st.checkbox("Récupérer les stats détaillées Sofascore (consomme du quota)", value=False)
+
+if st.button("🔎 Récupérer automatiquement les cotes bookmakers"):
+    if not team_a_input.strip() or not team_b_input.strip():
+        st.warning("Saisissez d'abord les noms des deux équipes.")
+    elif team_a_input.strip().lower() == team_b_input.strip().lower():
+        st.warning("Les deux équipes doivent être différentes.")
+    else:
+        with st.spinner("Recherche des cotes auprès des bookmakers..."):
+            auto_odds, auto_err = fetch_auto_odds(team_a_input.strip(), team_b_input.strip())
+        if auto_odds and _odds_complete(auto_odds):
+            st.session_state["odds_1"] = round(auto_odds["home"], 2)
+            st.session_state["odds_X"] = round(auto_odds["draw"], 2)
+            st.session_state["odds_2"] = round(auto_odds["away"], 2)
+            st.session_state["odds_over"] = round(auto_odds["over25"], 2) if auto_odds.get("over25") else 0.0
+            st.session_state["odds_under"] = round(auto_odds["under25"], 2) if auto_odds.get("under25") else 0.0
+            st.session_state["odds_fetched_info"] = auto_odds.get("source", "API bookmaker")
+            st.session_state["odds_fetched_error"] = None
+            st.rerun()
+        else:
+            st.session_state["odds_fetched_info"] = None
+            st.session_state["odds_fetched_error"] = auto_err
+
+if st.session_state["odds_fetched_info"]:
+    st.success(f"Cotes chargées automatiquement depuis : {st.session_state['odds_fetched_info']}")
+if st.session_state["odds_fetched_error"]:
+    st.warning(f"Cotes automatiques indisponibles : {st.session_state['odds_fetched_error']}")
+
+with st.expander("🎲 Cotes bookmakers (remplies automatiquement ou manuellement)", expanded=True):
+    c1, c2, c3 = st.columns(3)
+    c1.number_input("1 (Victoire A)", min_value=0.0, step=0.01, key="odds_1")
+    c2.number_input("X (Nul)", min_value=0.0, step=0.01, key="odds_X")
+    c3.number_input("2 (Victoire B)", min_value=0.0, step=0.01, key="odds_2")
+    c4, c5 = st.columns(2)
+    c4.number_input("Over 2.5", min_value=0.0, step=0.01, key="odds_over")
+    c5.number_input("Under 2.5", min_value=0.0, step=0.01, key="odds_under")
+
+if st.button("Prédire le score"):
+    if not team_a_input.strip() or not team_b_input.strip():
+        st.warning("Saisis les noms des deux équipes.")
+    elif team_a_input.strip().lower() == team_b_input.strip().lower():
+        st.warning("Les deux équipes doivent être différentes.")
+    else:
+        with st.spinner("Collecte des données, cotes et calcul en cours..."):
+            result = run_prediction(
+                team_a_input.strip(),
+                team_b_input.strip(),
+                weather_input,
+                enable_api_input,
+                enable_auto_odds_input,
+                enable_detailed_stats_input,
+                st.session_state["odds_1"],
+                st.session_state["odds_X"],
+                st.session_state["odds_2"],
+                st.session_state["odds_over"],
+                st.session_state["odds_under"],
+            )
+            st.session_state["last_result"] = result
+
+if "last_result" in st.session_state:
+    st.markdown("---")
+    st.subheader("🤖 Analyse IA")
+    provider = st.selectbox("Modèle IA", ["auto", "Gemini", "GPT-4o", "Claude 3.7 Sonnet"])
+    if st.button("Générer l'analyse IA"):
+        prompt = build_ai_prompt(st.session_state["last_result"])
+        with st.spinner("L'IA rédige l'analyse..."):
+            text, used = ai_ask(prompt, provider)
+        if text:
+            st.success(f"Analyse générée par {used}")
+            st.write(text)
+        else:
+            st.warning(f"IA indisponible : {used}")
