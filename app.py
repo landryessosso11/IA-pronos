@@ -1141,7 +1141,7 @@ def model_time_weighted(team_a_matches, team_b_matches, name_a, name_b,
         for i, m in enumerate(ms[:10]):
             g = m["home_score"] if m["home_name"] == name else m["away_score"]
             w = decay ** i
-            num += g *
+            num += g * w
             den += w
         val = num / den if den else base
         return max(base * 0.3, min(base * 2.2, val))
